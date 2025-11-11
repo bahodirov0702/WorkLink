@@ -2,10 +2,10 @@ const TelegramBot = require('node-telegram-bot-api');
 const express = require('express');
 const http = require('http');
 
-// 🔹 Token, kanal va admin ID
+// 🔹 Token, kanal va adminlar
 const token = '8245435037:AAH-TUnHzvjsubzEzrDajHBw4ooAgP12XE4';
 const channel = '@WorkedLink';
-const adminId = 7077612624; // Admin Telegram ID
+const adminIds = [7077612624, 6135263065, 7223425853]; // Bir nechta admin ID
 
 // 🔹 Botni ishga tushiramiz
 const bot = new TelegramBot(token, { polling: true });
@@ -38,6 +38,80 @@ bot.onText(/\/start/, (msg) => {
   );
 });
 
+// 🔹 /help komandasi
+bot.onText(/\/help/, (msg) => {
+  const chatId = msg.chat.id;
+  const helpText = `
+📌 *Mavjud komandalar:*
+/start - Botni ishga tushirish
+/help - Yordam va komandalar ro'yxati
+/mydata - Siz yuborgan e’lon ma’lumotlarini ko‘rish
+/adminstats - (Faqat adminlar) E’lonlar statistikasi
+  `;
+  bot.sendMessage(chatId, helpText, { parse_mode: 'Markdown' });
+});
+
+// 🔹 /mydata komandasi
+bot.onText(/\/mydata/, (msg) => {
+  const chatId = msg.chat.id;
+  const user = users[chatId];
+
+  if (!user) {
+    return bot.sendMessage(chatId, "Siz hali e’lon yubormagansiz yoki u kanalga joylangan.");
+  }
+
+  let dataText = '';
+  if (user.type === 'need_job') {
+    dataText = `
+📢 *Sizning e’londagi ma’lumotlar:*
+👤 Ism: ${user.answers.name || '-'}
+🕓 Yosh: ${user.answers.age || '-'}
+💼 Soha: ${user.answers.field || '-'}
+🧠 Tajriba: ${user.answers.experience || '-'}
+📍 Shahar: ${user.answers.location || '-'}
+💰 Maosh kutyapti: ${user.answers.salary || '-'}
+📞 Aloqa: ${user.answers.contact || '-'}
+📝 Izoh: ${user.answers.about || '-'}
+    `;
+  } else if (user.type === 'need_worker') {
+    dataText = `
+📢 *Sizning e’londagi ma’lumotlar:*
+🏢 Kompaniya nomi: ${user.answers.name || '-'}
+💼 Soha: ${user.answers.field || '-'}
+📍 Manzil: ${user.answers.address || '-'}
+🕒 Ish vaqti / sharoit: ${user.answers.schedule || '-'}
+💰 Maosh: ${user.answers.salary || '-'}
+📞 Aloqa: ${user.answers.contact || '-'}
+📝 Kompaniya haqida: ${user.answers.about || '-'}
+    `;
+  }
+
+  bot.sendMessage(chatId, dataText, { parse_mode: 'Markdown' });
+});
+
+// 🔹 /adminstats komandasi (faqat adminlar)
+bot.onText(/\/adminstats/, (msg) => {
+  const chatId = msg.chat.id;
+  if (!adminIds.includes(chatId)) return;
+
+  const totalUsers = Object.keys(users).length;
+  let jobCount = 0;
+  let workerCount = 0;
+
+  Object.values(users).forEach(u => {
+    if (u.type === 'need_job') jobCount++;
+    if (u.type === 'need_worker') workerCount++;
+  });
+
+  const statsText = `
+📊 *Bot statistika:*
+👥 Foydalanuvchilar soni: ${totalUsers}
+👷‍♂️ Ish qidiruvchilar: ${jobCount}
+🏢 Ish beruvchilar: ${workerCount}
+  `;
+  bot.sendMessage(chatId, statsText, { parse_mode: 'Markdown' });
+});
+
 // 🔹 Callback querylar
 bot.on('callback_query', async (query) => {
   const chatId = query.message.chat.id;
@@ -46,16 +120,24 @@ bot.on('callback_query', async (query) => {
   // Ish turi tanlanganda
   if (data === 'need_job' || data === 'need_worker') {
     await bot.answerCallbackQuery(query.id, { text: 'Boshlaymiz!' });
-    users[chatId] = { type: data, answers: {}, step: 0 };
+    users[chatId] = { type: data, answers: {}, step: 0, approved: false };
     return bot.sendMessage(chatId, data === 'need_job' ? "Ismingizni yozing:" : "Kompaniya nomini yozing:");
   }
 
   // Tasdiqlash
   if (data.startsWith('approve_')) {
-    await bot.answerCallbackQuery(query.id, { text: 'E’lon joylanmoqda...' }).catch(() => {});
     const targetChat = data.split('_')[1];
     const user = users[targetChat];
     if (!user) return;
+    
+
+    // Faqat birinchi tasdiqlash
+    if (user.approved) {
+      await bot.answerCallbackQuery(query.id, { text: 'E’lon allaqachon tasdiqlangan ✅' }).catch(() => {});
+      return;
+    }
+    user.approved = true;
+    await bot.answerCallbackQuery(query.id, { text: 'E’lon joylanmoqda...' }).catch(() => {});
 
     const { type, answers } = user;
     let post = '';
@@ -84,18 +166,35 @@ bot.on('callback_query', async (query) => {
     }
 
     await bot.sendMessage(channel, post.trim(), { parse_mode: 'Markdown' });
-    await bot.sendMessage(targetChat, "✅ E’loningiz kanalga joylandi!");
-    await bot.sendMessage(adminId, "E’lon kanalga joylandi ✅");
+
+    // Qolgan adminlarga xabar berish
+    adminIds.forEach(admin => {
+      if (admin != query.from.id) {
+        bot.sendMessage(admin, "✅ E’lon boshqa admin tomonidan tasdiqlandi");
+      }
+    });
+
+    await bot.sendMessage(targetChat, "✅ E’lon kanalga joylandi!");
     delete users[targetChat];
     return;
   }
 
   // Rad etish
   if (data.startsWith('reject_')) {
-    await bot.answerCallbackQuery(query.id, { text: 'E’lon rad etildi ❌' }).catch(() => {});
     const targetChat = data.split('_')[1];
+    const user = users[targetChat];
+    if (!user) return;
+
+    await bot.answerCallbackQuery(query.id, { text: 'E’lon rad etildi ❌' }).catch(() => {});
+
+    // Qolgan adminlarga xabar
+    adminIds.forEach(admin => {
+      if (admin != query.from.id) {
+        bot.sendMessage(admin, "❌ E’lon boshqa admin tomonidan rad etildi");
+      }
+    });
+
     await bot.sendMessage(targetChat, "❌ E’loningiz rad etildi.");
-    await bot.sendMessage(adminId, "E’lon rad etildi ❌");
     delete users[targetChat];
     return;
   }
@@ -110,7 +209,6 @@ bot.on('message', async (msg) => {
   const text = msg.text;
   const { type, step, answers } = user;
 
-  // Ish qidiruvchi uchun savollar
   if (type === 'need_job') {
     const steps = [
       "Ismingizni yozing:",
@@ -131,33 +229,33 @@ bot.on('message', async (msg) => {
       await bot.sendMessage(chatId, steps[user.step]);
     } else {
       await bot.sendMessage(chatId, "Rahmat! E’loningiz tekshirish uchun yuborildi ✅");
-      await bot.sendMessage(adminId,
-        `📝 *Yangi ish qidiruvchi e’loni:*\n\n` +
-        `👤 Ism: ${answers.name}\n` +
-        `🕓 Yosh: ${answers.age}\n` +
-        `💼 Soha: ${answers.field}\n` +
-        `🧠 Tajriba: ${answers.experience}\n` +
-        `📍 Hudud: ${answers.location}\n` +
-        `💰 Maosh: ${answers.salary}\n` +
-        `📞 Aloqa: ${answers.contact}\n` +
-        `📝 Izoh: ${answers.about}`,
-        {
-          parse_mode: 'Markdown',
-          reply_markup: {
-            inline_keyboard: [
-              [
-                { text: "✅ Tasdiqlash", callback_data: `approve_${chatId}` },
-                { text: "❌ Rad etish", callback_data: `reject_${chatId}` }
+      // Hammasi adminlarga yuboriladi
+      adminIds.forEach(admin => {
+        bot.sendMessage(admin,
+          `📝 *Yangi ish qidiruvchi e’loni:*\n\n` +
+          `👤 Ism: ${answers.name}\n` +
+          `🕓 Yosh: ${answers.age}\n` +
+          `💼 Soha: ${answers.field}\n` +
+          `🧠 Tajriba: ${answers.experience}\n` +
+          `📍 Hudud: ${answers.location}\n` +
+          `💰 Maosh: ${answers.salary}\n` +
+          `📞 Aloqa: ${answers.contact}\n` +
+          `📝 Izoh: ${answers.about}`,
+          {
+            parse_mode: 'Markdown',
+            reply_markup: {
+              inline_keyboard: [
+                [
+                  { text: "✅ Tasdiqlash", callback_data: `approve_${chatId}` },
+                  { text: "❌ Rad etish", callback_data: `reject_${chatId}` }
+                ]
               ]
-            ]
+            }
           }
-        }
-      );
+        );
+      });
     }
-  }
-
-  // Ish beruvchi uchun savollar
-  else if (type === 'need_worker') {
+  } else if (type === 'need_worker') {
     const steps = [
       "Kompaniya nomini yozing:",
       "Qaysi sohada ishchi kerak?",
@@ -168,6 +266,7 @@ bot.on('message', async (msg) => {
       "Kompaniya haqida qisqacha yozing:"
     ];
     const keys = ["name", "field", "address", "schedule", "salary", "contact", "about"];
+    
 
     answers[keys[step]] = text;
     user.step++;
@@ -176,27 +275,30 @@ bot.on('message', async (msg) => {
       await bot.sendMessage(chatId, steps[user.step]);
     } else {
       await bot.sendMessage(chatId, "Rahmat! E’loningiz tekshirish uchun yuborildi ✅");
-      await bot.sendMessage(adminId,
-        `📝 *Yangi ish beruvchi e’loni:*\n\n` +
-        `🏢 Kompaniya nomi: ${answers.name}\n` +
-        `💼 Soha: ${answers.field}\n` +
-        `📍 Manzil: ${answers.address}\n` +
-        `🕒 Ish sharoiti: ${answers.schedule}\n` +
-        `💰 Maosh: ${answers.salary}\n` +
-        `📞 Aloqa: ${answers.contact}\n` +
-        `📝 Kompaniya haqida: ${answers.about}`,
-        {
-          parse_mode: 'Markdown',
-          reply_markup: {
-            inline_keyboard: [
-              [
-                { text: "✅ Tasdiqlash", callback_data: `approve_${chatId}` },
-                { text: "❌ Rad etish", callback_data: `reject_${chatId}` }
+      // Hammasi adminlarga yuboriladi
+      adminIds.forEach(admin => {
+        bot.sendMessage(admin,
+          `📝 *Yangi ish beruvchi e’loni:*\n\n` +
+          `🏢 Kompaniya nomi: ${answers.name}\n` +
+          `💼 Soha: ${answers.field}\n` +
+          `📍 Manzil: ${answers.address}\n` +
+          `🕒 Ish sharoiti: ${answers.schedule}\n` +
+          `💰 Maosh: ${answers.salary}\n` +
+          `📞 Aloqa: ${answers.contact}\n` +
+          `📝 Kompaniya haqida: ${answers.about}`,
+          {
+            parse_mode: 'Markdown',
+            reply_markup: {
+              inline_keyboard: [
+                [
+                  { text: "✅ Tasdiqlash", callback_data: `approve_${chatId}` },
+                  { text: "❌ Rad etish", callback_data: `reject_${chatId}` }
+                ]
               ]
-            ]
+            }
           }
-        }
-      );
+        );
+      });
     }
   }
 });
