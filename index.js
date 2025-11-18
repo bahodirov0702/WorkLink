@@ -6,6 +6,7 @@ const http = require('http');
 const token = '8245435037:AAH-TUnHzvjsubzEzrDajHBw4ooAgP12XE4';
 const channel = '@WorkedLink';
 const adminIds = [7077612624, 6135263065, 7223425853]; // Bir nechta admin ID
+const savedUsers = {};
 
 // 🔹 Botni ishga tushiramiz
 const bot = new TelegramBot(token, { polling: true });
@@ -24,6 +25,7 @@ http.createServer(app).listen(PORT, () => {
 // 🔹 /start komandasi
 bot.onText(/\/start/, (msg) => {
   const chatId = msg.chat.id;
+  savedUsers[chatId] = chatId
   bot.sendMessage(
     chatId,
     "Salom! Siz ish qidiryapsizmi yoki ishchi izlayapsizmi?",
